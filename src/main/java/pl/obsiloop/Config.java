@@ -8,6 +8,9 @@ import java.util.Properties;
 public class Config {
     public static String topic = "";
     public static boolean notify = true, stopOnLow = true, smooth = true;
+    public static boolean blur = true, shadow = true, outline = true, dynamic = true, dim = false;
+    public static int accent = 0;
+    public static float scale = 1f, opacity = 0.45f;
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("obsiloop.properties");
 
     public static void load() {
@@ -16,7 +19,21 @@ public class Config {
         topic = p.getProperty("topic", "");
         notify = Boolean.parseBoolean(p.getProperty("notify", "true"));
         stopOnLow = Boolean.parseBoolean(p.getProperty("stopOnLow", "true"));
-        smooth = Boolean.parseBoolean(p.getProperty("smooth", "true"));
+        smooth = bool(p, "smooth", true);
+        blur = bool(p, "blur", true);
+        shadow = bool(p, "shadow", true);
+        outline = bool(p, "outline", true);
+        dynamic = bool(p, "dynamic", true);
+        dim = bool(p, "dim", false);
+        try {
+            accent = Math.floorMod(Integer.parseInt(p.getProperty("accent", "0")), 5);
+            scale = Math.clamp(Float.parseFloat(p.getProperty("scale", "1")), 0.6f, 1.4f);
+            opacity = Math.clamp(Float.parseFloat(p.getProperty("opacity", "0.45")), 0f, 1f);
+        } catch (NumberFormatException ignored) {}
+    }
+
+    private static boolean bool(Properties p, String key, boolean def) {
+        return Boolean.parseBoolean(p.getProperty(key, "" + def));
     }
 
     public static void save() {
@@ -25,6 +42,14 @@ public class Config {
         p.setProperty("notify", "" + notify);
         p.setProperty("stopOnLow", "" + stopOnLow);
         p.setProperty("smooth", "" + smooth);
+        p.setProperty("blur", "" + blur);
+        p.setProperty("shadow", "" + shadow);
+        p.setProperty("outline", "" + outline);
+        p.setProperty("dynamic", "" + dynamic);
+        p.setProperty("dim", "" + dim);
+        p.setProperty("accent", "" + accent);
+        p.setProperty("scale", "" + scale);
+        p.setProperty("opacity", "" + opacity);
         try (Writer w = Files.newBufferedWriter(FILE)) { p.store(w, "ObsiLoop"); } catch (IOException ignored) {}
     }
 }
