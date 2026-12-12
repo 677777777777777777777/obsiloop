@@ -1,0 +1,3 @@
+{ "schemaVersion": 1, "id": "obsiloop", "version": "1.0.0", "name": "ObsiLoop", "environment": "client",
+  "entrypoints": { "client": ["pl.obsiloop.ObsiLoop"] },
+  "depends": { "minecraft": "1.21.4", "fabric-api": "*", "fabricloader": ">=0.16.0" } }
