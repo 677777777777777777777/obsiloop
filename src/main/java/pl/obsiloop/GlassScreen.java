@@ -2,10 +2,13 @@ package pl.obsiloop;
 
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.text.Style;
 import net.minecraft.text.Text;
+import net.minecraft.util.Identifier;
 
 /** Menu w stylu liquid glass. */
 public class GlassScreen extends Screen {
+    private static final Style FONT = Style.EMPTY.withFont(Identifier.of("obsiloop", "ui"));
     private static final int W = 390, H = 220;
     private static final int[] COLORS = {0x6EA8FF, 0xB58CFF, 0x5FE0B0, 0xFF8FB8, 0xFFC45C};
     private static final String[] NAMES = {"Niebieski", "Fiolet", "Mieta", "Roz", "Zloty"};
@@ -91,7 +94,7 @@ public class GlassScreen extends Screen {
             int down = Math.round(h * 2), shade = 4 - Math.round(h * 3);
             if (Config.shadow) round(c, cx + 1, cy + shade, 132, 32, 10, argb(40, 0), argb(40, 0));
             glass(c, cx, cy + down, 134, 32, 10, Config.opacity * (0.9f - h * 0.35f));
-            if (h > 0.05f) c.fill(cx + 9, cy + down + 1, cx + 125, cy + down + 2, argb((int) (h * 90), 0));
+            if (h > 0.05f) c.fill(cx + 9, cy + down + 2, cx + 125, cy + down + 3, argb((int) (h * 90), 0));
             text(c, labels[i], cx + 8, cy + down + 7, 0xFFFFFF);
 
             if (tab == 1 && i == 0) {
@@ -115,52 +118,63 @@ public class GlassScreen extends Screen {
             text(c, "ntfy:", x + 108, y + H - 35, accent);
             String shown = Config.topic.isEmpty() && !typing ? "kliknij i wpisz temat" : Config.topic;
             String cursor = typing && now / 400_000_000L % 2 == 0 ? "_" : "";
-            text(c, textRenderer.trimToWidth(shown, 225, true) + cursor, x + 138, y + H - 35, 0xFFFFFF);
+            text(c, shown.substring(Math.max(0, shown.length() - 34)) + cursor, x + 138, y + H - 35, 0xFFFFFF);
         }
         c.getMatrices().pop();
     }
 
-    /** Szklo: biala mgielka, polysk u gory, jasna krawedz i odblask przy kursorze. */
+    /** Gladkie szklo: gradient, miekka krawedz liczona w prawdziwych pikselach ekranu. */
     private void glass(DrawContext c, int x, int y, int w, int h, int r, float strength) {
         int top = (int) (40 + 110 * strength), bottom = (int) (12 + 70 * strength);
         round(c, x, y, w, h, r, argb(top, 0xF2F7FF), argb(bottom, 0xD6E4FF));
-        if (inside(mouseX, mouseY, x, y, w, h)) {
-            c.enableScissor(screenX(x + 2), screenY(y + 2), screenX(x + w - 2), screenY(y + h - 2));
-            for (int i = 24; i > 4; i -= 5)
-                round(c, (int) mouseX - i, (int) mouseY - i, i * 2, i * 2, i, argb(9, 0xFFFFFF), argb(9, 0xFFFFFF));
-            c.disableScissor();
-        }
         if (!Config.outline) return;
-        float move = Config.dynamic ? (float) Math.sin(System.nanoTime() / 6e8 + x * 0.02) * 0.5f + 0.5f : 0.5f;
-        for (int i = 0; i < h; i++) {
-            int in = inset(i, h, r);
-            float t = i / (float) h;
-            int color = argb((int) (60 + 150 * Math.max(0, 1 - Math.abs(t - move) * 2.5f)), 0xFFFFFF);
-            if (i == 0 || i == h - 1) {
-                c.fill(x + in, y + i, x + w - in, y + i + 1, argb(i == 0 ? 220 : 110, 0xFFFFFF));
-            } else {
-                int edge = Math.max(1, Math.max(inset(i - 1, h, r), inset(i + 1, h, r)) - in);
-                c.fill(x + in, y + i, x + in + edge, y + i + 1, color);
-                c.fill(x + w - in - edge, y + i, x + w - in, y + i + 1, color);
+        float move = Config.dynamic ? (float) Math.sin(System.nanoTime() / 6e8 + x * 0.02) * 0.5f + 0.5f : 0.3f;
+        shape(c, x, y, w, h, r, argb(210, 0xFFFFFF), argb((int) (60 + 120 * move), 0xFFFFFF), true);
+    }
+
+    private void round(DrawContext c, int x, int y, int w, int h, int r, int top, int bottom) {
+        shape(c, x, y, w, h, r, top, bottom, false);
+    }
+
+    private void shape(DrawContext c, int x, int y, int w, int h, int r, int top, int bottom, boolean ring) {
+        float s = (float) client.getWindow().getScaleFactor() * scale();
+        int x0 = Math.round(x * s), y0 = Math.round(y * s), x1 = Math.round((x + w) * s), y1 = Math.round((y + h) * s);
+        int ph = y1 - y0, pr = Math.min(Math.round(r * s), Math.min(ph, x1 - x0) / 2);
+        int line = Math.max(1, Math.round(s * 0.5f));
+        c.getMatrices().push();
+        c.getMatrices().scale(1 / s, 1 / s, 1);
+        for (int i = 0; i < pr; i++) {
+            float d = pr - i - 0.5f;
+            float in = pr - (float) Math.sqrt((float) pr * pr - d * d);
+            int full = (int) Math.ceil(in);
+            float cover = full - in;
+            for (int flip = 0; flip < 2; flip++) {
+                int row = flip == 0 ? y0 + i : y1 - 1 - i;
+                int color = mix(top, bottom, (row - y0) / (float) ph);
+                if (cover > 0) {
+                    int soft = argb((int) ((color >>> 24) * cover), color & 0xFFFFFF);
+                    c.fill(x0 + full - 1, row, x0 + full, row + 1, soft);
+                    c.fill(x1 - full, row, x1 - full + 1, row + 1, soft);
+                }
+                if (!ring || i < line) {
+                    c.fill(x0 + full, row, x1 - full, row + 1, color);
+                } else {
+                    float next = pr - (float) Math.sqrt((float) pr * pr - (d + 1) * (d + 1));
+                    int len = Math.max(line, (int) Math.ceil(next) - full);
+                    c.fill(x0 + full, row, x0 + full + len, row + 1, color);
+                    c.fill(x1 - full - len, row, x1 - full, row + 1, color);
+                }
             }
         }
-    }
-
-    private int screenX(int x) { float m = wx() + W / 2f; return Math.round(m + (x - m) * scale()); }
-    private int screenY(int y) { float m = wy() + H / 2f; return Math.round(m + (y - m) * scale()); }
-
-    private static int inset(int row, int h, int r) {
-        int edge = Math.min(row, h - 1 - row);
-        if (edge >= r) return 0;
-        double d = r - edge - 0.5;
-        return r - (int) Math.round(Math.sqrt(r * r - d * d));
-    }
-
-    private static void round(DrawContext c, int x, int y, int w, int h, int r, int top, int bottom) {
-        for (int i = 0; i < h; i++) {
-            int in = inset(i, h, r);
-            c.fill(x + in, y + i, x + w - in, y + i + 1, mix(top, bottom, i / (float) h));
+        int a = y0 + pr, b = y1 - pr;
+        int ca = mix(top, bottom, pr / (float) ph), cb = mix(top, bottom, 1 - pr / (float) ph);
+        if (!ring) {
+            c.fillGradient(x0, a, x1, b, ca, cb);
+        } else {
+            c.fillGradient(x0, a, x0 + line, b, ca, cb);
+            c.fillGradient(x1 - line, a, x1, b, ca, cb);
         }
+        c.getMatrices().pop();
     }
 
     private static int mix(int a, int b, float t) {
@@ -177,7 +191,7 @@ public class GlassScreen extends Screen {
         return from + (to - from) * (1 - (float) Math.exp(-speed * dt));
     }
     private void text(DrawContext c, String s, int x, int y, int rgb) {
-        c.drawText(textRenderer, s, x, y, argb(255, rgb), true);
+        c.drawText(textRenderer, Text.literal(s).setStyle(FONT), x, y, argb(255, rgb), true);
     }
 
     @Override
