@@ -10,6 +10,8 @@ public class Config {
     public static boolean notify = true, stopOnLow = true, smooth = true;
     public static boolean blur = true, shadow = true, outline = true, dynamic = true, dim = false;
     public static int accent = 0;
+    public static boolean sellOn = false, effects = true;
+    public static String amount = "64", price = "";
     public static float scale = 1f, opacity = 0.45f;
     private static final Path FILE = FabricLoader.getInstance().getConfigDir().resolve("obsiloop.properties");
 
@@ -25,6 +27,10 @@ public class Config {
         outline = bool(p, "outline", true);
         dynamic = bool(p, "dynamic", true);
         dim = bool(p, "dim", false);
+        sellOn = bool(p, "sellOn", false);
+        effects = bool(p, "effects", true);
+        amount = p.getProperty("amount", "64");
+        price = p.getProperty("price", "");
         try {
             accent = Math.floorMod(Integer.parseInt(p.getProperty("accent", "0")), 5);
             scale = Math.clamp(Float.parseFloat(p.getProperty("scale", "1")), 0.6f, 1.4f);
@@ -47,6 +53,10 @@ public class Config {
         p.setProperty("outline", "" + outline);
         p.setProperty("dynamic", "" + dynamic);
         p.setProperty("dim", "" + dim);
+        p.setProperty("sellOn", "" + sellOn);
+        p.setProperty("effects", "" + effects);
+        p.setProperty("amount", amount);
+        p.setProperty("price", price);
         p.setProperty("accent", "" + accent);
         p.setProperty("scale", "" + scale);
         p.setProperty("opacity", "" + opacity);

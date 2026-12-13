@@ -2,6 +2,8 @@ package pl.obsiloop;
 
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.particle.ParticleTypes;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.ItemEntity;
@@ -30,6 +32,9 @@ public class Bot {
     private BlockPos anchor, current;
     private Vec3d exit;
     private boolean eating, noSteakWarned;
+    private int walkTicks, sellStep, sellPause, before = -1, loops;
+    private Object goal;
+    private final Set<Integer> badDrops = new HashSet<>();
     private final Set<BlockPos> skipped = new HashSet<>();
     private World lastWorld;
     private final Set<Integer> warned = new HashSet<>();
@@ -41,6 +46,8 @@ public class Bot {
         noObsidian = wait = 0;
         anchor = null;
         eating = false;
+        sellPause = 0;
+        before = -1;
         lastWorld = mc.world;
         release(mc);
         say(mc, enabled ? "start" : "stop");
@@ -55,9 +62,17 @@ public class Bot {
         look = null;
         if (mc.world != lastWorld) { lastWorld = mc.world; homeTimer = -1; noObsidian = 0; anchor = null; wait = 40; }
         if (wait > 0) { wait--; return; }
+        boolean nether = mc.world.getRegistryKey() == World.NETHER;
+        if (nether) mc.options.sneakKey.setPressed(true); // kucanie = nie spadnie z krawedzi
+        if (nether && homeTimer < 0 && (p.isInLava() || p.isOnFire())) {
+            ntfy("Lawa / ogien! Uciekam na home");
+            goHome(mc);
+        }
+        if (sellPause > 0) sellPause--;
         if (mc.currentScreen == null && eat(mc)) return;
         if (homeTimer >= 0) { homeMenu(mc); return; }
         if (mc.currentScreen != null) return;
+        if (sell(mc)) return;
         if (mc.world.getRegistryKey() == World.NETHER) mine(mc);
         else enterPortal(mc);
     }
@@ -101,6 +116,8 @@ public class Bot {
         exitTicks = stuck = 0;
         current = null;
         skipped.clear();
+        badDrops.clear();
+        loops++;
         if (portal == null) return;
         Direction.Axis axis = mc.world.getBlockState(portal).get(Properties.HORIZONTAL_AXIS);
         Vec3d side = axis == Direction.Axis.X ? new Vec3d(0, 0, 1) : new Vec3d(1, 0, 0);
@@ -128,7 +145,7 @@ public class Bot {
         BlockPos target = null, far = null;
         Vec3d aim = null;
         for (BlockPos it : BlockPos.iterate(anchor.add(-5, -2, -5), anchor.add(5, 5, 5))) {
-            if (!mc.world.getBlockState(it).isOf(Blocks.OBSIDIAN) || skipped.contains(it)) continue;
+            if (!mc.world.getBlockState(it).isOf(Blocks.OBSIDIAN) || skipped.contains(it) || !safeToMine(mc, it)) continue;
             BlockPos pos = it.toImmutable();
             Vec3d point = p.getEyePos().distanceTo(Vec3d.ofCenter(pos)) < 5 ? visiblePoint(mc, pos) : null;
             if (point != null && p.getEyePos().distanceTo(point) < 4.4) {
@@ -149,25 +166,123 @@ public class Bot {
             for (int i = 0; i < 9; i++) {
                 if (p.getInventory().getStack(i).isIn(ItemTags.PICKAXES)) { p.getInventory().selectedSlot = i; break; }
             }
-            if (mc.crosshairTarget instanceof BlockHitResult b && b.getBlockPos().equals(target))
+            if (mc.crosshairTarget instanceof BlockHitResult hit && hit.getBlockPos().equals(target)) {
                 mc.options.attackKey.setPressed(true);
+                if (Config.effects) {
+                    var rnd = mc.world.random;
+                    mc.world.addParticle(ParticleTypes.END_ROD, target.getX() + rnd.nextDouble() * 1.2 - 0.1,
+                            target.getY() + rnd.nextDouble() * 1.2 - 0.1, target.getZ() + rnd.nextDouble() * 1.2 - 0.1, 0, 0.02, 0);
+                }
+            }
             return;
         }
-        noObsidian++;
-        List<ItemEntity> drops = mc.world.getEntitiesByClass(ItemEntity.class, p.getBoundingBox().expand(6, 3, 6),
-                e -> e.getStack().isOf(Items.OBSIDIAN));
-        if (!drops.isEmpty() && noObsidian < 100) { look = drops.get(0).getPos().add(0, 1, 0); walk(mc); return; }
-        if (far != null && noObsidian < 100) { look = Vec3d.ofCenter(far); walk(mc); return; }
-        if (noObsidian > 20) {
-            p.networkHandler.sendChatCommand("home");
-            homeTimer = 0;
-            noObsidian = 0;
+        // tylko dropy na tym samym poziomie - w dol nie schodzi
+        ItemEntity drop = null;
+        for (ItemEntity e : mc.world.getEntitiesByClass(ItemEntity.class, p.getBoundingBox().expand(7, 3, 7),
+                x -> x.getStack().isOf(Items.OBSIDIAN) && !badDrops.contains(x.getId())))
+            if (e.getY() > p.getY() - 0.7 && (drop == null || p.squaredDistanceTo(e) < p.squaredDistanceTo(drop))) drop = e;
+        Object next = drop != null ? drop : far;
+        if (next == null) {
+            if (++noObsidian > 10) goHome(mc); // pol sekundy i od razu do domu
+            return;
         }
+        noObsidian = 0;
+        if (!next.equals(goal)) { goal = next; walkTicks = 0; }
+        look = drop != null ? drop.getPos().add(0, 0.5, 0) : Vec3d.ofCenter(far);
+        if (!walk(mc) || ++walkTicks > 50) { // krawedz, lawa albo utknal
+            if (drop != null) badDrops.add(drop.getId());
+            else skipped.add(far);
+        }
+    }
+
+    private boolean safeToMine(MinecraftClient mc, BlockPos pos) {
+        for (Direction d : Direction.values())
+            if (mc.world.getFluidState(pos.offset(d)).isIn(FluidTags.LAVA)) return false;
+        ClientPlayerEntity p = mc.player;
+        boolean underFeet = pos.getY() == MathHelper.floor(p.getY() - 0.1)
+                && Math.abs(pos.getX() + 0.5 - p.getX()) < 0.85 && Math.abs(pos.getZ() + 0.5 - p.getZ()) < 0.85;
+        return !underFeet;
+    }
+
+    private void goHome(MinecraftClient mc) {
+        mc.player.networkHandler.sendChatCommand("home");
+        homeTimer = 0;
+        noObsidian = 0;
+    }
+
+    private int countObsidian(ClientPlayerEntity p) {
+        int n = 0;
+        for (int i = 0; i < 36; i++)
+            if (p.getInventory().getStack(i).isOf(Items.OBSIDIAN)) n += p.getInventory().getStack(i).getCount();
+        return n;
+    }
+
+    /** Bierze obsydian (takze ze srodka ekwipunku) do reki i wpisuje /wystaw ilosc cena. */
+    private boolean sell(MinecraftClient mc) {
+        ClientPlayerEntity p = mc.player;
+        if (before >= 0 && sellPause == 0) { // sprawdz, czy sprzedaz przeszla
+            if (countObsidian(p) >= before) {
+                sellPause = 1200;
+                say(mc, "/wystaw nie zadzialalo, sprobuje za minute");
+                ntfy("Nie udalo sie wystawic obsydianu");
+            }
+            before = -1;
+        }
+        if (!Config.sellOn || Config.price.isEmpty() || !Config.amount.matches("\\d{1,2}")) return false;
+        int amount = Math.min(64, Integer.parseInt(Config.amount));
+        if (before >= 0) return true; // czeka na serwer
+        if (sellPause > 0 || amount < 1 || countObsidian(p) < amount
+                || mc.world.getBlockState(p.getBlockPos()).isOf(Blocks.NETHER_PORTAL)
+                || p.currentScreenHandler != p.playerScreenHandler) return false;
+        if (++sellStep % 6 != 0) return true;
+        var inv = p.getInventory();
+        int hand = -1, big = -1;
+        for (int i = 8; i >= 0; i--) {
+            ItemStack s = inv.getStack(i);
+            if (s.isEmpty() || (!s.isDamageable() && !s.isOf(Items.COOKED_BEEF))) hand = i;
+        }
+        for (int i = 0; i < 9; i++) if (inv.getStack(i).isOf(Items.OBSIDIAN)) hand = i;
+        for (int i = 0; i < 36; i++)
+            if (inv.getStack(i).isOf(Items.OBSIDIAN) && (big < 0 || inv.getStack(i).getCount() > inv.getStack(big).getCount())) big = i;
+        if (hand < 0) return false;
+        inv.selectedSlot = hand;
+        int sync = p.playerScreenHandler.syncId;
+        ItemStack held = inv.getStack(hand);
+        if (!held.isOf(Items.OBSIDIAN) || held.getCount() < inv.getStack(big).getCount()) {
+            mc.interactionManager.clickSlot(sync, big < 9 ? big + 36 : big, hand, SlotActionType.SWAP, p);
+        } else if (held.getCount() < amount) { // dolacz drugi stack
+            for (int i = 0; i < 36; i++) {
+                if (i == hand || !inv.getStack(i).isOf(Items.OBSIDIAN)) continue;
+                for (int slot : new int[]{i < 9 ? i + 36 : i, hand + 36, i < 9 ? i + 36 : i})
+                    mc.interactionManager.clickSlot(sync, slot, 0, SlotActionType.PICKUP, p);
+                break;
+            }
+        } else {
+            before = countObsidian(p);
+            p.networkHandler.sendChatCommand("wystaw " + amount + " " + Config.price);
+            sellPause = 40;
+        }
+        return true;
+    }
+
+    public void hud(DrawContext c, MinecraftClient mc) {
+        if (!enabled || mc.player == null || mc.currentScreen != null) return;
+        float s = (float) mc.getWindow().getScaleFactor();
+        GlassScreen.smooth(c, s, 6, 6, 132, 44, 9, 0xB0303A4C, 0xB0171C26, false);
+        GlassScreen.smooth(c, s, 6, 6, 132, 44, 9, 0x90FFFFFF, 0x30FFFFFF, true);
+        String state = homeTimer >= 0 ? "Wraca na home" : before >= 0 ? "Sprzedaje"
+                : mc.world.getRegistryKey() == World.NETHER ? "Kopie obsydian" : "Idzie do portalu";
+        c.drawText(mc.textRenderer, Text.literal(state).setStyle(GlassScreen.FONT), 14, 12, -1, true);
+        c.drawText(mc.textRenderer, Text.literal("Obsydian: " + countObsidian(mc.player) + "   Kursy: " + loops)
+                .setStyle(GlassScreen.FONT), 14, 26, 0xFFC8D2E0, true);
+        int stage = mc.interactionManager.getBlockBreakingProgress();
+        GlassScreen.smooth(c, s, 14, 41, 116, 4, 2, 0x50FFFFFF, 0x50FFFFFF, false);
+        if (stage > 0) GlassScreen.smooth(c, s, 14, 41, stage * 116 / 10, 4, 2, 0xFF6EA8FF, 0xFFB58CFF, false);
     }
 
     private void homeMenu(MinecraftClient mc) {
         homeTimer++;
-        if (homeTimer > 20 && homeTimer % 10 == 0 && mc.currentScreen instanceof HandledScreen<?> screen) {
+        if (homeTimer > 5 && homeTimer % 4 == 0 && mc.currentScreen instanceof HandledScreen<?> screen) {
             for (Slot s : screen.getScreenHandler().slots) {
                 if (s.inventory != mc.player.getInventory() && s.getStack().isOf(Items.OBSIDIAN)) {
                     mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, s.id, 0, SlotActionType.PICKUP, mc.player);
@@ -177,7 +292,7 @@ public class Bot {
             }
         }
         // teleport w obrebie tego samego swiata nie zmienia mc.world
-        if (homeTimer > 300) {
+        if (homeTimer > 160) {
             homeTimer = -1;
             if (mc.currentScreen != null) mc.player.closeHandledScreen();
         }
@@ -203,22 +318,26 @@ public class Bot {
         return null;
     }
 
-    private void walk(MinecraftClient mc) {
+    /** false = przed nim krawedz albo lawa, wiec stoi. */
+    private boolean walk(MinecraftClient mc) {
         ClientPlayerEntity p = mc.player;
         Vec3d d = look.subtract(p.getPos());
         float want = (float) Math.toDegrees(Math.atan2(-d.x, d.z));
-        if (Math.abs(MathHelper.wrapDegrees(want - p.getYaw())) > 25) return; // najpierw sie obroc
-        Vec3d step = new Vec3d(d.x, 0, d.z).normalize().multiply(0.8);
-        BlockPos ahead = BlockPos.ofFloored(p.getPos().add(step));
-        boolean floor = false;
-        for (int i = 0; i <= 3 && !floor; i++) {
-            BlockPos b = ahead.down(i);
-            if (mc.world.getFluidState(b).isIn(FluidTags.LAVA)) return; // lawa - stoj
-            floor = !mc.world.getBlockState(b).getCollisionShape(mc.world, b).isEmpty();
+        if (Math.abs(MathHelper.wrapDegrees(want - p.getYaw())) > 25) return true; // najpierw sie obroc
+        Vec3d dir = new Vec3d(d.x, 0, d.z).normalize();
+        for (double dist : new double[]{0.45, 0.9}) {
+            BlockPos ahead = BlockPos.ofFloored(p.getPos().add(dir.multiply(dist)));
+            for (BlockPos n : BlockPos.iterate(ahead.add(-1, -1, -1), ahead.add(1, 1, 1)))
+                if (mc.world.getFluidState(n).isIn(FluidTags.LAVA)) return false;
+            if (!solid(mc, ahead) && !solid(mc, ahead.down())) return false; // bez schodzenia w dol
         }
-        if (!floor) return;
         mc.options.forwardKey.setPressed(true);
         if (p.horizontalCollision) mc.options.jumpKey.setPressed(true);
+        return true;
+    }
+
+    private boolean solid(MinecraftClient mc, BlockPos pos) {
+        return !mc.world.getBlockState(pos).getCollisionShape(mc.world, pos).isEmpty();
     }
 
     /** Plynna kamera - liczona co klatke. */
@@ -262,6 +381,7 @@ public class Bot {
         mc.options.jumpKey.setPressed(false);
         mc.options.attackKey.setPressed(false);
         mc.options.useKey.setPressed(false);
+        mc.options.sneakKey.setPressed(false);
     }
 
     private void say(MinecraftClient mc, String s) {

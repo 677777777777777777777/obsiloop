@@ -8,7 +8,7 @@ import net.minecraft.util.Identifier;
 
 /** Menu w stylu liquid glass. */
 public class GlassScreen extends Screen {
-    private static final Style FONT = Style.EMPTY.withFont(Identifier.of("obsiloop", "ui"));
+    static final Style FONT = Style.EMPTY.withFont(Identifier.of("obsiloop", "ui"));
     private static final int W = 390, H = 220;
     private static final int[] COLORS = {0x6EA8FF, 0xB58CFF, 0x5FE0B0, 0xFF8FB8, 0xFFC45C};
     private static final String[] NAMES = {"Niebieski", "Fiolet", "Mieta", "Roz", "Zloty"};
@@ -19,7 +19,8 @@ public class GlassScreen extends Screen {
     private float open, mouseX, mouseY;
     private long last = System.nanoTime();
     private int dragSlider = -1;
-    private boolean dragWindow, typing;
+    private boolean dragWindow;
+    private int typing; // 0 nic, 1 ntfy, 2 ilosc, 3 cena
 
     public GlassScreen(Bot bot) { super(Text.literal("ObsiLoop")); this.bot = bot; }
 
@@ -31,12 +32,14 @@ public class GlassScreen extends Screen {
     private float localY(double y) { float c = wy() + H / 2f; return c + (float) (y - c) / scale(); }
 
     private String[] labels() {
+        if (tab == 2) return new String[]{"Auto sprzedaz", "Ilosc (1-64)", "Cena", "Efekty kopania"};
         return tab == 0
                 ? new String[]{"Bot", "Powiadomienia", "Stop przy 10", "Plynna kamera", "Test ntfy"}
                 : new String[]{"Kolor", "Rozmiar", "Przezroczystosc", "Rozmycie", "Cien", "Obwodka", "Ruchoma obwodka", "Zaciemnienie"};
     }
 
     private boolean value(int i) {
+        if (tab == 2) return i == 0 ? Config.sellOn : i == 3 && Config.effects;
         if (tab == 0) return new boolean[]{bot.enabled, Config.notify, Config.stopOnLow, Config.smooth, false}[i];
         return new boolean[]{false, false, false, Config.blur, Config.shadow, Config.outline, Config.dynamic, Config.dim}[i];
     }
@@ -79,10 +82,10 @@ public class GlassScreen extends Screen {
         glass(c, x + 6, y + 6, 86, H - 12, 12, Config.opacity * 0.6f);
         text(c, "ObsiLoop", x + 16, y + 17, 0xFFFFFF);
 
-        for (int t = 0; t < 2; t++) {
+        for (int t = 0; t < 3; t++) {
             int ty = y + 38 + t * 24;
             if (tab == t) glass(c, x + 12, ty, 74, 20, 8, 0.9f);
-            text(c, t == 0 ? "Bot" : "Wyglad", x + 20, ty + 6, tab == t ? 0xFFFFFF : 0xC8D2E0);
+            text(c, t == 0 ? "Bot" : t == 1 ? "Wyglad" : "Sprzedaz", x + 20, ty + 6, tab == t ? 0xFFFFFF : 0xC8D2E0);
         }
 
         String[] labels = labels();
@@ -105,6 +108,9 @@ public class GlassScreen extends Screen {
                 round(c, cx + 8, cy + down + 21, 118, 4, 2, argb(70, 0xFFFFFF), argb(70, 0xFFFFFF));
                 c.fill(cx + 8, cy + down + 21, cx + 8 + fill, cy + down + 25, argb(255, accent));
                 round(c, cx + 5 + fill, cy + down + 19, 7, 8, 3, -1, -1);
+            } else if (tab == 2 && (i == 1 || i == 2)) {
+                String v = i == 1 ? Config.amount : Config.price;
+                text(c, v + (typing == i + 1 ? "_" : v.isEmpty() ? "kliknij i wpisz" : ""), cx + 8, cy + down + 19, accent);
             } else if (!(tab == 0 && i == 4)) {
                 int sx = cx + 104, sy = cy + down + 17;
                 int track = value(i) ? argb(230, accent) : argb(70, 0xFFFFFF);
@@ -114,10 +120,10 @@ public class GlassScreen extends Screen {
         }
 
         if (tab == 0) {
-            glass(c, x + 100, y + H - 46, 276, 30, 10, typing ? 1f : Config.opacity);
+            glass(c, x + 100, y + H - 46, 276, 30, 10, typing == 1 ? 1f : Config.opacity);
             text(c, "ntfy:", x + 108, y + H - 35, accent);
-            String shown = Config.topic.isEmpty() && !typing ? "kliknij i wpisz temat" : Config.topic;
-            String cursor = typing && now / 400_000_000L % 2 == 0 ? "_" : "";
+            String shown = Config.topic.isEmpty() && typing != 1 ? "kliknij i wpisz temat" : Config.topic;
+            String cursor = typing == 1 && now / 400_000_000L % 2 == 0 ? "_" : "";
             text(c, shown.substring(Math.max(0, shown.length() - 34)) + cursor, x + 138, y + H - 35, 0xFFFFFF);
         }
         c.getMatrices().pop();
@@ -137,7 +143,10 @@ public class GlassScreen extends Screen {
     }
 
     private void shape(DrawContext c, int x, int y, int w, int h, int r, int top, int bottom, boolean ring) {
-        float s = (float) client.getWindow().getScaleFactor() * scale();
+        smooth(c, (float) client.getWindow().getScaleFactor() * scale(), x, y, w, h, r, top, bottom, ring);
+    }
+
+    static void smooth(DrawContext c, float s, int x, int y, int w, int h, int r, int top, int bottom, boolean ring) {
         int x0 = Math.round(x * s), y0 = Math.round(y * s), x1 = Math.round((x + w) * s), y1 = Math.round((y + h) * s);
         int ph = y1 - y0, pr = Math.min(Math.round(r * s), Math.min(ph, x1 - x0) / 2);
         int line = Math.max(1, Math.round(s * 0.5f));
@@ -199,12 +208,16 @@ public class GlassScreen extends Screen {
         if (button != 0) return false;
         float lx = localX(mx), ly = localY(my);
         int x = wx(), y = wy();
-        typing = tab == 0 && inside(lx, ly, x + 100, y + H - 46, 276, 30);
-        for (int t = 0; t < 2; t++)
+        typing = tab == 0 && inside(lx, ly, x + 100, y + H - 46, 276, 30) ? 1 : 0;
+        for (int t = 0; t < 3; t++)
             if (inside(lx, ly, x + 12, y + 38 + t * 24, 74, 20)) { tab = t; return true; }
         for (int i = 0; i < labels().length; i++) {
             if (!inside(lx, ly, cardX(i), cardY(i), 134, 32)) continue;
-            if (tab == 0) {
+            if (tab == 2) {
+                if (i == 0) Config.sellOn = !Config.sellOn;
+                else if (i == 3) Config.effects = !Config.effects;
+                else typing = i + 1;
+            } else if (tab == 0) {
                 switch (i) {
                     case 0 -> { bot.toggle(client); if (bot.enabled) close(); }
                     case 1 -> Config.notify = !Config.notify;
@@ -225,7 +238,7 @@ public class GlassScreen extends Screen {
             }
             return true;
         }
-        dragWindow = inside(lx, ly, x, y, W, H) && !typing;
+        dragWindow = inside(lx, ly, x, y, W, H) && typing == 0;
         return true;
     }
 
@@ -252,23 +265,35 @@ public class GlassScreen extends Screen {
 
     @Override
     public boolean charTyped(char chr, int modifiers) {
-        if (typing) addText(String.valueOf(chr));
-        return typing;
+        if (typing != 0) addText(String.valueOf(chr));
+        return typing != 0;
     }
 
     @Override
     public boolean keyPressed(int key, int scan, int modifiers) {
-        if (typing) {
-            if (key == 259 && !Config.topic.isEmpty()) Config.topic = Config.topic.substring(0, Config.topic.length() - 1);
+        if (typing != 0) {
+            if (key == 259) { // Backspace
+                String v = field();
+                if (!v.isEmpty()) setField(v.substring(0, v.length() - 1));
+            }
             if (isPaste(key)) addText(client.keyboard.getClipboard());
             if (key != 256) return true; // 256 = Esc
         }
         return super.keyPressed(key, scan, modifiers);
     }
 
+    private String field() { return typing == 1 ? Config.topic : typing == 2 ? Config.amount : Config.price; }
+
+    private void setField(String v) {
+        if (typing == 1) Config.topic = v;
+        else if (typing == 2) Config.amount = v;
+        else Config.price = v;
+    }
+
     private void addText(String s) {
-        String t = Config.topic + s.replaceAll("[^A-Za-z0-9_-]", "");
-        Config.topic = t.substring(0, Math.min(t.length(), 64));
+        String allowed = typing == 1 ? "[^A-Za-z0-9_-]" : typing == 2 ? "[^0-9]" : "[^0-9kKmM.]";
+        String t = field() + s.replaceAll(allowed, "");
+        setField(t.substring(0, Math.min(t.length(), typing == 1 ? 64 : typing == 2 ? 2 : 12)));
     }
 
     @Override
