@@ -421,7 +421,7 @@ public class Bot {
     private long price(MinecraftClient mc, ItemStack stack) {
         for (Text line : Screen.getTooltipFromItem(mc, stack)) {
             String text = plain(line.getString());
-            if (text.contains("szt") || text.contains("minecraft:")) continue;
+            if (text.contains("za szt") || text.contains("sztuk") || text.contains("minecraft:")) continue;
             int at = Math.max(text.indexOf("cena"), text.indexOf("koszt"));
             if (at < 0 && !text.contains("$")) continue;
             long value = number(text.substring(Math.max(at, 0)));
