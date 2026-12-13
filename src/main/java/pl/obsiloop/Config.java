@@ -9,6 +9,8 @@ public class Config {
     public static String topic = "";
     public static boolean notify = true, stopOnLow = true, smooth = true;
     public static boolean blur = true, shadow = true, outline = true, dynamic = true, dim = false;
+    public static boolean ahPrice = false;
+    public static String minPrice = "";
     public static int accent = 0;
     public static boolean sellOn = false, effects = true;
     public static String amount = "64", price = "";
@@ -27,6 +29,8 @@ public class Config {
         outline = bool(p, "outline", true);
         dynamic = bool(p, "dynamic", true);
         dim = bool(p, "dim", false);
+        ahPrice = bool(p, "ahPrice", false);
+        minPrice = p.getProperty("minPrice", "");
         sellOn = bool(p, "sellOn", false);
         effects = bool(p, "effects", true);
         amount = p.getProperty("amount", "64");
@@ -53,6 +57,8 @@ public class Config {
         p.setProperty("outline", "" + outline);
         p.setProperty("dynamic", "" + dynamic);
         p.setProperty("dim", "" + dim);
+        p.setProperty("ahPrice", "" + ahPrice);
+        p.setProperty("minPrice", minPrice);
         p.setProperty("sellOn", "" + sellOn);
         p.setProperty("effects", "" + effects);
         p.setProperty("amount", amount);

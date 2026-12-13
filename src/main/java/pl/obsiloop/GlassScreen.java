@@ -32,14 +32,14 @@ public class GlassScreen extends Screen {
     private float localY(double y) { float c = wy() + H / 2f; return c + (float) (y - c) / scale(); }
 
     private String[] labels() {
-        if (tab == 2) return new String[]{"Auto sprzedaz", "Ilosc (1-64)", "Cena", "Efekty kopania"};
+        if (tab == 2) return new String[]{"Auto sprzedaz", "Ilosc (1-64)", "Cena", "Efekty kopania", "Cena z /ah", "Min. cena (/ah)"};
         return tab == 0
                 ? new String[]{"Bot", "Powiadomienia", "Stop przy 10", "Plynna kamera", "Test ntfy"}
                 : new String[]{"Kolor", "Rozmiar", "Przezroczystosc", "Rozmycie", "Cien", "Obwodka", "Ruchoma obwodka", "Zaciemnienie"};
     }
 
     private boolean value(int i) {
-        if (tab == 2) return i == 0 ? Config.sellOn : i == 3 && Config.effects;
+        if (tab == 2) return i == 0 ? Config.sellOn : i == 4 ? Config.ahPrice : i == 3 && Config.effects;
         if (tab == 0) return new boolean[]{bot.enabled, Config.notify, Config.stopOnLow, Config.smooth, false}[i];
         return new boolean[]{false, false, false, Config.blur, Config.shadow, Config.outline, Config.dynamic, Config.dim}[i];
     }
@@ -108,9 +108,9 @@ public class GlassScreen extends Screen {
                 round(c, cx + 8, cy + down + 21, 118, 4, 2, argb(70, 0xFFFFFF), argb(70, 0xFFFFFF));
                 c.fill(cx + 8, cy + down + 21, cx + 8 + fill, cy + down + 25, argb(255, accent));
                 round(c, cx + 5 + fill, cy + down + 19, 7, 8, 3, -1, -1);
-            } else if (tab == 2 && (i == 1 || i == 2)) {
-                String v = i == 1 ? Config.amount : Config.price;
-                text(c, v + (typing == i + 1 ? "_" : v.isEmpty() ? "kliknij i wpisz" : ""), cx + 8, cy + down + 19, accent);
+            } else if (tab == 2 && (i == 1 || i == 2 || i == 5)) {
+                String v = i == 1 ? Config.amount : i == 2 ? Config.price : Config.minPrice;
+                text(c, v + (typing == (i == 5 ? 4 : i + 1) ? "_" : v.isEmpty() ? "kliknij i wpisz" : ""), cx + 8, cy + down + 19, accent);
             } else if (!(tab == 0 && i == 4)) {
                 int sx = cx + 104, sy = cy + down + 17;
                 int track = value(i) ? argb(230, accent) : argb(70, 0xFFFFFF);
@@ -216,7 +216,8 @@ public class GlassScreen extends Screen {
             if (tab == 2) {
                 if (i == 0) Config.sellOn = !Config.sellOn;
                 else if (i == 3) Config.effects = !Config.effects;
-                else typing = i + 1;
+                else if (i == 4) Config.ahPrice = !Config.ahPrice;
+                else typing = i == 5 ? 4 : i + 1;
             } else if (tab == 0) {
                 switch (i) {
                     case 0 -> { bot.toggle(client); if (bot.enabled) close(); }
@@ -282,12 +283,13 @@ public class GlassScreen extends Screen {
         return super.keyPressed(key, scan, modifiers);
     }
 
-    private String field() { return typing == 1 ? Config.topic : typing == 2 ? Config.amount : Config.price; }
+    private String field() { return typing == 1 ? Config.topic : typing == 2 ? Config.amount : typing == 3 ? Config.price : Config.minPrice; }
 
     private void setField(String v) {
         if (typing == 1) Config.topic = v;
         else if (typing == 2) Config.amount = v;
-        else Config.price = v;
+        else if (typing == 3) Config.price = v;
+        else Config.minPrice = v;
     }
 
     private void addText(String s) {

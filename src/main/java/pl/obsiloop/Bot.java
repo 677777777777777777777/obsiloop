@@ -5,6 +5,10 @@ import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
 import net.minecraft.particle.ParticleTypes;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
+import net.minecraft.client.gui.screen.ingame.AbstractSignEditScreen;
+import net.minecraft.component.DataComponentTypes;
+import net.minecraft.component.type.LoreComponent;
+import net.minecraft.text.Style;
 import net.minecraft.client.network.ClientPlayerEntity;
 import net.minecraft.entity.ItemEntity;
 import net.minecraft.item.ItemStack;
@@ -23,6 +27,8 @@ import net.minecraft.world.World;
 import java.net.URI;
 import java.net.http.*;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class Bot {
     public boolean enabled;
@@ -34,6 +40,11 @@ public class Bot {
     private boolean eating, noSteakWarned;
     private int walkTicks, sellStep, sellPause, before = -1, loops;
     private Object goal;
+    private int ahStep, ahTimer, sortClicks;
+    private long market = -2; // -2 nie sprawdzone, -1 brak ofert
+    private Vec3d center, right = new Vec3d(1, 0, 0);
+    private double angle;
+    private int risk = -1; // ryzyko zejscia po drop, -1 = nie schodzi
     private final Set<Integer> badDrops = new HashSet<>();
     private final Set<BlockPos> skipped = new HashSet<>();
     private World lastWorld;
@@ -45,8 +56,11 @@ public class Bot {
         homeTimer = -1;
         noObsidian = wait = 0;
         anchor = null;
+        risk = -1;
         eating = false;
         sellPause = 0;
+        ahStep = 0;
+        market = -2;
         before = -1;
         lastWorld = mc.world;
         release(mc);
@@ -69,6 +83,7 @@ public class Bot {
             goHome(mc);
         }
         if (sellPause > 0) sellPause--;
+        if (ahStep > 0) { checkMarket(mc); return; }
         if (mc.currentScreen == null && eat(mc)) return;
         if (homeTimer >= 0) { homeMenu(mc); return; }
         if (mc.currentScreen != null) return;
@@ -83,7 +98,7 @@ public class Bot {
         if (portal == null) return;
         Vec3d c = Vec3d.ofCenter(portal);
         look = new Vec3d(c.x, mc.player.getEyeY(), c.z);
-        walk(mc);
+        walk(mc, 0);
     }
 
     /** Je steaka przy malym glodzie (<= 7 udek) albo malym HP (<= 6 serc). */
@@ -115,15 +130,24 @@ public class Bot {
         exit = null;
         exitTicks = stuck = 0;
         current = null;
+        risk = -1;
         skipped.clear();
         badDrops.clear();
         loops++;
+        center = Vec3d.ofCenter(anchor);
+        angle = 0;
         if (portal == null) return;
+        Vec3d sum = Vec3d.ZERO;
+        int blocks = 0;
+        for (BlockPos q : BlockPos.iterate(portal.add(-3, -4, -3), portal.add(3, 4, 3)))
+            if (mc.world.getBlockState(q).isOf(Blocks.NETHER_PORTAL)) { sum = sum.add(Vec3d.ofCenter(q)); blocks++; }
+        center = sum.multiply(1.0 / blocks);
         Direction.Axis axis = mc.world.getBlockState(portal).get(Properties.HORIZONTAL_AXIS);
         Vec3d side = axis == Direction.Axis.X ? new Vec3d(0, 0, 1) : new Vec3d(1, 0, 0);
         if (mc.player.getRotationVector().dotProduct(side) < 0) side = side.multiply(-1);
         if (mc.world.getBlockState(BlockPos.ofFloored(Vec3d.ofCenter(anchor).add(side.multiply(2)).add(0, -1.5, 0))).isAir())
             side = side.multiply(-1);
+        right = new Vec3d(side.z, 0, -side.x); // "w prawo" patrzac na portal
         Vec3d pos = mc.player.getPos();
         exit = axis == Direction.Axis.X
                 ? new Vec3d(pos.x, pos.y, anchor.getZ() + 0.5 + side.z * 2)
@@ -136,12 +160,13 @@ public class Bot {
         if (exit != null) {
             if (Math.hypot(exit.x - p.getX(), exit.z - p.getZ()) > 0.35 && ++exitTicks < 80) {
                 look = new Vec3d(exit.x, p.getEyeY(), exit.z);
-                walk(mc);
+                walk(mc, 0);
                 return;
             }
             exit = null;
         }
         // caly obsydian w promieniu 5 od portalu (rama tez), od gory
+        risk = -1;
         BlockPos target = null, far = null;
         Vec3d aim = null;
         for (BlockPos it : BlockPos.iterate(anchor.add(-5, -2, -5), anchor.add(5, 5, 5))) {
@@ -149,17 +174,18 @@ public class Bot {
             BlockPos pos = it.toImmutable();
             Vec3d point = p.getEyePos().distanceTo(Vec3d.ofCenter(pos)) < 5 ? visiblePoint(mc, pos) : null;
             if (point != null && p.getEyePos().distanceTo(point) < 4.4) {
-                if (target == null || pos.equals(current) || (!target.equals(current) && pos.getY() > target.getY())) {
+                if (target == null || pos.equals(current) || (!target.equals(current) && turn(pos) < turn(target))) {
                     target = pos;
                     aim = point;
                 }
-            } else if (far == null || pos.getSquaredDistance(p.getBlockPos()) < far.getSquaredDistance(p.getBlockPos())) {
+            } else if (far == null || turn(pos) < turn(far)) {
                 far = pos;
             }
         }
         if (target != null) {
             stuck = target.equals(current) ? stuck + 1 : 0;
             current = target;
+            angle = clock(target);
             if (stuck > 400) skipped.add(target);
             noObsidian = 0;
             look = aim;
@@ -176,11 +202,12 @@ public class Bot {
             }
             return;
         }
-        // tylko dropy na tym samym poziomie - w dol nie schodzi
+        // dropy na tym poziomie, albo nizej (do 2 blokow) gdy ocena mowi, ze bezpiecznie
         ItemEntity drop = null;
         for (ItemEntity e : mc.world.getEntitiesByClass(ItemEntity.class, p.getBoundingBox().expand(7, 3, 7),
                 x -> x.getStack().isOf(Items.OBSIDIAN) && !badDrops.contains(x.getId())))
-            if (e.getY() > p.getY() - 0.7 && (drop == null || p.squaredDistanceTo(e) < p.squaredDistanceTo(drop))) drop = e;
+            if (e.getY() > p.getY() - 2.5 && (e.getY() > p.getY() - 0.7 || danger(mc, e.getBlockPos()) <= 6)
+                    && (drop == null || p.squaredDistanceTo(e) < p.squaredDistanceTo(drop))) drop = e;
         Object next = drop != null ? drop : far;
         if (next == null) {
             if (++noObsidian > 10) goHome(mc); // pol sekundy i od razu do domu
@@ -189,10 +216,42 @@ public class Bot {
         noObsidian = 0;
         if (!next.equals(goal)) { goal = next; walkTicks = 0; }
         look = drop != null ? drop.getPos().add(0, 0.5, 0) : Vec3d.ofCenter(far);
-        if (!walk(mc) || ++walkTicks > 50) { // krawedz, lawa albo utknal
+        int depth = 0;
+        risk = -1;
+        if (drop != null && drop.getY() < p.getY() - 0.7) {
+            depth = 2;
+            risk = danger(mc, drop.getBlockPos());
+            mc.options.sneakKey.setPressed(false); // kucajac nie da sie zejsc
+        }
+        if (!walk(mc, depth) || ++walkTicks > 50) { // krawedz, lawa albo utknal
             if (drop != null) badDrops.add(drop.getId());
             else skipped.add(far);
         }
+    }
+
+    /** 0 = bezpiecznie, im wiecej tym gorzej, 100 = nie wolno. */
+    private int danger(MinecraftClient mc, BlockPos land) {
+        if (!solid(mc, land.down())) return 100; // brak dna
+        int score = mc.player.getHealth() < 14 || mc.player.isOnFire() ? 10 : 0;
+        for (BlockPos n : BlockPos.iterate(land.add(-2, -1, -2), land.add(2, 2, 2))) {
+            if (!mc.world.getFluidState(n).isIn(FluidTags.LAVA)) continue;
+            if (Math.abs(n.getX() - land.getX()) <= 1 && Math.abs(n.getZ() - land.getZ()) <= 1) return 100;
+            score++;
+        }
+        return score;
+    }
+
+    /** Kat na "tarczy zegara" wokol srodka portalu: 0 = gora, rosnie w prawo. */
+    private double clock(BlockPos pos) {
+        Vec3d o = Vec3d.ofCenter(pos).subtract(center);
+        double a = Math.atan2(o.dotProduct(right), o.y);
+        return a < 0 ? a + Math.PI * 2 : a;
+    }
+
+    /** Ile trzeba "przekrecic wskazowke" od ostatniego bloku. */
+    private double turn(BlockPos pos) {
+        double t = (clock(pos) - angle + Math.PI * 2) % (Math.PI * 2);
+        return t > Math.PI * 2 - 0.2 ? 0 : t;
     }
 
     private boolean safeToMine(MinecraftClient mc, BlockPos pos) {
@@ -205,6 +264,8 @@ public class Bot {
     }
 
     private void goHome(MinecraftClient mc) {
+        if (ahStep > 0) finishMarket(mc, -1); // zeby w menu /ah nic nie kliknac
+        market = -2;
         mc.player.networkHandler.sendChatCommand("home");
         homeTimer = 0;
         noObsidian = 0;
@@ -228,7 +289,7 @@ public class Bot {
             }
             before = -1;
         }
-        if (!Config.sellOn || Config.price.isEmpty() || !Config.amount.matches("\\d{1,2}")) return false;
+        if (!Config.sellOn || (Config.price.isEmpty() && !Config.ahPrice) || !Config.amount.matches("\\d{1,2}")) return false;
         int amount = Math.min(64, Integer.parseInt(Config.amount));
         if (before >= 0) return true; // czeka na serwer
         if (sellPause > 0 || amount < 1 || countObsidian(p) < amount
@@ -258,11 +319,121 @@ public class Bot {
                 break;
             }
         } else {
+            if (Config.ahPrice && market == -2) { // najpierw cena z /ah
+                p.networkHandler.sendChatCommand("ah");
+                ahStep = 1;
+                ahTimer = sortClicks = 0;
+                return true;
+            }
+            String price = Config.price;
+            if (Config.ahPrice && market > 0) price = "" + Math.max(market, Math.max(0, number(Config.minPrice)));
+            market = -2;
+            if (price.isEmpty()) {
+                sellPause = 1200;
+                say(mc, "brak ceny z /ah i nie wpisales wlasnej");
+                return false;
+            }
             before = countObsidian(p);
-            p.networkHandler.sendChatCommand("wystaw " + amount + " " + Config.price);
+            p.networkHandler.sendChatCommand("wystaw " + amount + " " + price);
             sellPause = 40;
         }
         return true;
+    }
+
+    /** /ah -> tabliczka -> "obsydian" -> sortowanie od najtanszych -> odczyt ceny. */
+    private void checkMarket(MinecraftClient mc) {
+        if (++ahTimer > 200) {
+            finishMarket(mc, -1);
+            say(mc, "nie udalo sie sprawdzic /ah");
+            return;
+        }
+        if (ahStep == 2) {
+            if (mc.currentScreen instanceof AbstractSignEditScreen sign && ahTimer > 8) {
+                for (char ch : "obsydian".toCharArray()) sign.charTyped(ch, 0);
+                sign.close(); // to samo co "Gotowe"
+                ahStep = 3;
+                ahTimer = 0;
+            }
+            return;
+        }
+        if (!(mc.currentScreen instanceof HandledScreen<?> screen) || ahTimer < 15) return;
+        var handler = screen.getScreenHandler();
+        if (ahStep == 1) {
+            for (Slot s : handler.slots) {
+                if (s.inventory == mc.player.getInventory() || s.id < handler.slots.size() - 45
+                        || !String.valueOf(s.getStack()).contains("_sign")) continue;
+                mc.interactionManager.clickSlot(handler.syncId, s.id, 0, SlotActionType.PICKUP, mc.player);
+                ahStep = 2;
+                ahTimer = 0;
+                return;
+            }
+            return;
+        }
+        if (ahTimer % 15 != 0) return;
+        for (Slot s : handler.slots) {
+            if (s.id < handler.slots.size() - 45 || s.inventory == mc.player.getInventory() || !s.getStack().isOf(Items.REPEATER)) continue;
+            boolean readable = false, lowest = false;
+            for (Text line : lore(s.getStack())) {
+                Optional<String> marked = line.visit((style, part) -> style.isUnderlined() ? Optional.of(part) : Optional.empty(), Style.EMPTY);
+                if (marked.isPresent()) {
+                    readable = true;
+                    if (line.getString().contains("Najni")) lowest = true;
+                }
+            }
+            // gdy nie da sie odczytac zaznaczenia: dokladnie 2 klikniecia
+            if (!lowest && sortClicks < (readable ? 5 : 2)) {
+                mc.interactionManager.clickSlot(handler.syncId, s.id, 1, SlotActionType.PICKUP, mc.player);
+                sortClicks++;
+                return;
+            }
+        }
+        int amount = Integer.parseInt(Config.amount);
+        long exact = -1;
+        double each = -1;
+        for (Slot s : handler.slots) {
+            ItemStack stack = s.getStack();
+            if (s.inventory == mc.player.getInventory() || !stack.isOf(Items.OBSIDIAN)) continue;
+            for (Text line : lore(stack)) {
+                String text = line.getString().toLowerCase(Locale.ROOT);
+                int at = text.indexOf("cena");
+                if (at < 0 || text.contains("szt")) continue;
+                long value = number(text.substring(at + 4));
+                if (value <= 0) continue;
+                if (stack.getCount() == amount && (exact < 0 || value < exact)) exact = value;
+                double one = (double) value / stack.getCount();
+                if (each < 0 || one < each) each = one;
+            }
+        }
+        long found = exact > 0 ? exact : each > 0 ? Math.round(each * amount) : -1;
+        say(mc, found > 0 ? "cena z /ah: " + found : "nie widze cen na /ah, daje twoja cene");
+        finishMarket(mc, found);
+    }
+
+    private void finishMarket(MinecraftClient mc, long found) {
+        market = found;
+        ahStep = 0;
+        if (mc.currentScreen instanceof HandledScreen<?>) mc.player.closeHandledScreen();
+        else if (mc.currentScreen != null) mc.currentScreen.close();
+    }
+
+    private static List<Text> lore(ItemStack stack) {
+        LoreComponent lore = stack.get(DataComponentTypes.LORE);
+        return lore == null ? List.of() : lore.lines();
+    }
+
+    /** "1 500$", "1,000", "2.5k", "1mln" -> liczba; -1 gdy brak. */
+    private static long number(String s) {
+        Matcher m = Pattern.compile("(\\d[\\d .,]*)\\s*(mln|tys|k|m)?").matcher(s.toLowerCase(Locale.ROOT));
+        if (!m.find()) return -1;
+        String digits = m.group(1).replace(" ", "").replaceAll("[.,](?=\\d{3}(\\D|$))", "").replace(',', '.');
+        String unit = m.group(2);
+        try {
+            double v = Double.parseDouble(digits);
+            if (unit != null) v *= unit.equals("k") || unit.equals("tys") ? 1_000 : 1_000_000;
+            return Math.round(v);
+        } catch (NumberFormatException e) {
+            return -1;
+        }
     }
 
     public void hud(DrawContext c, MinecraftClient mc) {
@@ -270,7 +441,8 @@ public class Bot {
         float s = (float) mc.getWindow().getScaleFactor();
         GlassScreen.smooth(c, s, 6, 6, 132, 44, 9, 0xB0303A4C, 0xB0171C26, false);
         GlassScreen.smooth(c, s, 6, 6, 132, 44, 9, 0x90FFFFFF, 0x30FFFFFF, true);
-        String state = homeTimer >= 0 ? "Wraca na home" : before >= 0 ? "Sprzedaje"
+        String state = ahStep > 0 ? "Sprawdza /ah" : homeTimer >= 0 ? "Wraca na home" : before >= 0 ? "Sprzedaje"
+                : risk >= 0 && mc.world.getRegistryKey() == World.NETHER ? "Schodzi, ryzyko: " + (risk == 0 ? "niskie" : "srednie")
                 : mc.world.getRegistryKey() == World.NETHER ? "Kopie obsydian" : "Idzie do portalu";
         c.drawText(mc.textRenderer, Text.literal(state).setStyle(GlassScreen.FONT), 14, 12, -1, true);
         c.drawText(mc.textRenderer, Text.literal("Obsydian: " + countObsidian(mc.player) + "   Kursy: " + loops)
@@ -282,17 +454,17 @@ public class Bot {
 
     private void homeMenu(MinecraftClient mc) {
         homeTimer++;
-        if (homeTimer > 5 && homeTimer % 4 == 0 && mc.currentScreen instanceof HandledScreen<?> screen) {
+        if (homeTimer > 5 && homeTimer < 1000 && homeTimer % 4 == 0 && mc.currentScreen instanceof HandledScreen<?> screen) {
             for (Slot s : screen.getScreenHandler().slots) {
                 if (s.inventory != mc.player.getInventory() && s.getStack().isOf(Items.OBSIDIAN)) {
                     mc.interactionManager.clickSlot(screen.getScreenHandler().syncId, s.id, 0, SlotActionType.PICKUP, mc.player);
-                    homeTimer = 100; // czekaj na teleport
+                    homeTimer = 1000; // kliknieto - stoi bez ruchu na teleport
                     return;
                 }
             }
         }
         // teleport w obrebie tego samego swiata nie zmienia mc.world
-        if (homeTimer > 160) {
+        if (homeTimer > 1200 || (homeTimer > 160 && homeTimer < 1000)) {
             homeTimer = -1;
             if (mc.currentScreen != null) mc.player.closeHandledScreen();
         }
@@ -319,7 +491,7 @@ public class Bot {
     }
 
     /** false = przed nim krawedz albo lawa, wiec stoi. */
-    private boolean walk(MinecraftClient mc) {
+    private boolean walk(MinecraftClient mc, int depth) {
         ClientPlayerEntity p = mc.player;
         Vec3d d = look.subtract(p.getPos());
         float want = (float) Math.toDegrees(Math.atan2(-d.x, d.z));
@@ -329,7 +501,9 @@ public class Bot {
             BlockPos ahead = BlockPos.ofFloored(p.getPos().add(dir.multiply(dist)));
             for (BlockPos n : BlockPos.iterate(ahead.add(-1, -1, -1), ahead.add(1, 1, 1)))
                 if (mc.world.getFluidState(n).isIn(FluidTags.LAVA)) return false;
-            if (!solid(mc, ahead) && !solid(mc, ahead.down())) return false; // bez schodzenia w dol
+            boolean floor = false;
+            for (int k = 0; k <= 1 + depth && !floor; k++) floor = solid(mc, ahead.down(k));
+            if (!floor) return false; // w dol tylko gdy depth > 0
         }
         mc.options.forwardKey.setPressed(true);
         if (p.horizontalCollision) mc.options.jumpKey.setPressed(true);
