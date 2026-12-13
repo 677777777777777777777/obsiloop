@@ -325,12 +325,13 @@ public class Bot {
                 ahTimer = sortClicks = 0;
                 return true;
             }
-            String price = Config.price;
-            if (Config.ahPrice && market > 0) price = "" + Math.max(market, Math.max(0, number(Config.minPrice)));
+            // przy cenie z rynku wpisana cena w ogole nie jest uzywana
+            String price = !Config.ahPrice ? Config.price
+                    : market > 0 ? "" + Math.max(market, number(Config.minPrice)) : "";
             market = -2;
             if (price.isEmpty()) {
                 sellPause = 1200;
-                say(mc, "brak ceny z /ah i nie wpisales wlasnej");
+                say(mc, "nie odczytalem ceny z /ah, nie sprzedaje (sprobuje za minute)");
                 return false;
             }
             before = countObsidian(p);
@@ -405,7 +406,14 @@ public class Bot {
             }
         }
         long found = exact > 0 ? exact : each > 0 ? Math.round(each * amount) : -1;
-        say(mc, found > 0 ? "cena z /ah: " + found : "nie widze cen na /ah, daje twoja cene");
+        say(mc, found > 0 ? "cena z /ah: " + found : "nie widze cen na /ah");
+        if (found <= 0) { // diagnostyka: pokaz opis pierwszej oferty
+            for (Slot s : handler.slots) {
+                if (s.inventory == mc.player.getInventory() || !s.getStack().isOf(Items.OBSIDIAN)) continue;
+                for (Text line : lore(s.getStack())) say(mc, "opis: " + line.getString());
+                break;
+            }
+        }
         finishMarket(mc, found);
     }
 

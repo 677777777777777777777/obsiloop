@@ -110,7 +110,8 @@ public class GlassScreen extends Screen {
                 round(c, cx + 5 + fill, cy + down + 19, 7, 8, 3, -1, -1);
             } else if (tab == 2 && (i == 1 || i == 2 || i == 5)) {
                 String v = i == 1 ? Config.amount : i == 2 ? Config.price : Config.minPrice;
-                text(c, v + (typing == (i == 5 ? 4 : i + 1) ? "_" : v.isEmpty() ? "kliknij i wpisz" : ""), cx + 8, cy + down + 19, accent);
+                if (i == 2 && Config.ahPrice) text(c, "wylaczona (cena z /ah)", cx + 8, cy + down + 19, 0x9AA4B4);
+                else text(c, v + (typing == (i == 5 ? 4 : i + 1) ? "_" : v.isEmpty() ? "kliknij i wpisz" : ""), cx + 8, cy + down + 19, accent);
             } else if (!(tab == 0 && i == 4)) {
                 int sx = cx + 104, sy = cy + down + 17;
                 int track = value(i) ? argb(230, accent) : argb(70, 0xFFFFFF);
@@ -217,7 +218,7 @@ public class GlassScreen extends Screen {
                 if (i == 0) Config.sellOn = !Config.sellOn;
                 else if (i == 3) Config.effects = !Config.effects;
                 else if (i == 4) Config.ahPrice = !Config.ahPrice;
-                else typing = i == 5 ? 4 : i + 1;
+                else if (!(i == 2 && Config.ahPrice)) typing = i == 5 ? 4 : i + 1;
             } else if (tab == 0) {
                 switch (i) {
                     case 0 -> { bot.toggle(client); if (bot.enabled) close(); }
