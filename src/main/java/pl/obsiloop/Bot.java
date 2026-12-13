@@ -3,7 +3,7 @@ package pl.obsiloop;
 import net.minecraft.block.Blocks;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawContext;
-import net.minecraft.particle.ParticleTypes;
+import net.minecraft.client.gui.screen.Screen;
 import net.minecraft.client.gui.screen.ingame.HandledScreen;
 import net.minecraft.client.gui.screen.ingame.AbstractSignEditScreen;
 import net.minecraft.component.DataComponentTypes;
@@ -194,11 +194,6 @@ public class Bot {
             }
             if (mc.crosshairTarget instanceof BlockHitResult hit && hit.getBlockPos().equals(target)) {
                 mc.options.attackKey.setPressed(true);
-                if (Config.effects) {
-                    var rnd = mc.world.random;
-                    mc.world.addParticle(ParticleTypes.END_ROD, target.getX() + rnd.nextDouble() * 1.2 - 0.1,
-                            target.getY() + rnd.nextDouble() * 1.2 - 0.1, target.getZ() + rnd.nextDouble() * 1.2 - 0.1, 0, 0.02, 0);
-                }
             }
             return;
         }
@@ -343,13 +338,14 @@ public class Bot {
 
     /** /ah -> tabliczka -> "obsydian" -> sortowanie od najtanszych -> odczyt ceny. */
     private void checkMarket(MinecraftClient mc) {
-        if (++ahTimer > 200) {
+        if (++ahTimer > 400) {
             finishMarket(mc, -1);
-            say(mc, "nie udalo sie sprawdzic /ah");
+            say(mc, "nie udalo sie sprawdzic /ah, utknal na kroku " + ahStep + (ahStep == 1 ? " (szuka tabliczki)" : ahStep == 2 ? " (czeka na okno pisania)" : " (czeka na wyniki)"));
             return;
         }
         if (ahStep == 2) {
-            if (mc.currentScreen instanceof AbstractSignEditScreen sign && ahTimer > 8) {
+            if (mc.currentScreen instanceof AbstractSignEditScreen sign && ahTimer > 25) {
+                say(mc, "ah: wpisuje obsydian");
                 for (char ch : "obsydian".toCharArray()) sign.charTyped(ch, 0);
                 sign.close(); // to samo co "Gotowe"
                 ahStep = 3;
@@ -357,12 +353,13 @@ public class Bot {
             }
             return;
         }
-        if (!(mc.currentScreen instanceof HandledScreen<?> screen) || ahTimer < 15) return;
+        if (!(mc.currentScreen instanceof HandledScreen<?> screen) || ahTimer < 40) return;
         var handler = screen.getScreenHandler();
         if (ahStep == 1) {
             for (Slot s : handler.slots) {
-                if (s.inventory == mc.player.getInventory() || s.id < handler.slots.size() - 45
-                        || !String.valueOf(s.getStack()).contains("_sign")) continue;
+                if (s.inventory == mc.player.getInventory() || !String.valueOf(s.getStack()).contains("_sign")
+                        || (s.id < handler.slots.size() - 45 && (ahTimer < 100 || price(mc, s.getStack()) > 0))) continue;
+                say(mc, "ah: klikam tabliczke");
                 mc.interactionManager.clickSlot(handler.syncId, s.id, 0, SlotActionType.PICKUP, mc.player);
                 ahStep = 2;
                 ahTimer = 0;
@@ -370,9 +367,9 @@ public class Bot {
             }
             return;
         }
-        if (ahTimer % 15 != 0) return;
+        if (ahTimer % 30 != 0) return;
         for (Slot s : handler.slots) {
-            if (s.id < handler.slots.size() - 45 || s.inventory == mc.player.getInventory() || !s.getStack().isOf(Items.REPEATER)) continue;
+            if (s.inventory == mc.player.getInventory() || !s.getStack().isOf(Items.REPEATER)) continue;
             boolean readable = false, lowest = false;
             for (Text line : lore(s.getStack())) {
                 Optional<String> marked = line.visit((style, part) -> style.isUnderlined() ? Optional.of(part) : Optional.empty(), Style.EMPTY);
@@ -385,6 +382,7 @@ public class Bot {
             if (!lowest && sortClicks < (readable ? 5 : 2)) {
                 mc.interactionManager.clickSlot(handler.syncId, s.id, 1, SlotActionType.PICKUP, mc.player);
                 sortClicks++;
+                say(mc, "ah: sortuje (" + sortClicks + ")");
                 return;
             }
         }
@@ -394,23 +392,18 @@ public class Bot {
         for (Slot s : handler.slots) {
             ItemStack stack = s.getStack();
             if (s.inventory == mc.player.getInventory() || !stack.isOf(Items.OBSIDIAN)) continue;
-            for (Text line : lore(stack)) {
-                String text = line.getString().toLowerCase(Locale.ROOT);
-                int at = text.indexOf("cena");
-                if (at < 0 || text.contains("szt")) continue;
-                long value = number(text.substring(at + 4));
-                if (value <= 0) continue;
-                if (stack.getCount() == amount && (exact < 0 || value < exact)) exact = value;
-                double one = (double) value / stack.getCount();
-                if (each < 0 || one < each) each = one;
-            }
+            long value = price(mc, stack);
+            if (value <= 0) continue;
+            if (stack.getCount() == amount && (exact < 0 || value < exact)) exact = value;
+            double one = (double) value / stack.getCount();
+            if (each < 0 || one < each) each = one;
         }
         long found = exact > 0 ? exact : each > 0 ? Math.round(each * amount) : -1;
         say(mc, found > 0 ? "cena z /ah: " + found : "nie widze cen na /ah");
         if (found <= 0) { // diagnostyka: pokaz opis pierwszej oferty
             for (Slot s : handler.slots) {
                 if (s.inventory == mc.player.getInventory() || !s.getStack().isOf(Items.OBSIDIAN)) continue;
-                for (Text line : lore(s.getStack())) say(mc, "opis: " + line.getString());
+                for (Text line : Screen.getTooltipFromItem(mc, s.getStack())) say(mc, "opis: " + line.getString());
                 break;
             }
         }
@@ -422,6 +415,26 @@ public class Bot {
         ahStep = 0;
         if (mc.currentScreen instanceof HandledScreen<?>) mc.player.closeHandledScreen();
         else if (mc.currentScreen != null) mc.currentScreen.close();
+    }
+
+    /** To, co widac po najechaniu mysza na przedmiot -> cena oferty albo -1. */
+    private long price(MinecraftClient mc, ItemStack stack) {
+        for (Text line : Screen.getTooltipFromItem(mc, stack)) {
+            String text = plain(line.getString());
+            if (text.contains("szt") || text.contains("minecraft:")) continue;
+            int at = Math.max(text.indexOf("cena"), text.indexOf("koszt"));
+            if (at < 0 && !text.contains("$")) continue;
+            long value = number(text.substring(Math.max(at, 0)));
+            if (value > 0) return value;
+        }
+        return -1;
+    }
+
+    /** Male litery-kapitaliki (ᴄᴇɴᴀ) i twarde spacje na zwykle. */
+    private static String plain(String s) {
+        String small = "ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘʀꜱᴛᴜᴡʏᴢ", normal = "abcdefghijklmnoprstuwyz";
+        for (int i = 0; i < small.length(); i++) s = s.replace(small.charAt(i), normal.charAt(i));
+        return s.replace('\u00a0', ' ').toLowerCase(Locale.ROOT);
     }
 
     private static List<Text> lore(ItemStack stack) {
@@ -444,9 +457,29 @@ public class Bot {
         }
     }
 
+    /** Szklane krople krazace po kopanym bloku (celownik jest wtedy na nim). */
+    private void droplets(DrawContext c, MinecraftClient mc, float s) {
+        double time = System.nanoTime() / 1e9;
+        float cx = mc.getWindow().getScaledWidth() * s / 2, cy = mc.getWindow().getScaledHeight() * s / 2;
+        int stage = Math.max(0, mc.interactionManager.getBlockBreakingProgress());
+        c.getMatrices().push();
+        c.getMatrices().scale(1 / s, 1 / s, 1);
+        for (int i = 5; i >= 0; i--) { // glowa i ogon
+            double a = time * 3.2 - i * 0.28;
+            double radius = s * (20 + 4 * Math.sin(time * 5 - i * 0.6) - stage);
+            int size = Math.round(s * (10 - i * 1.3f));
+            int x = (int) (cx + Math.cos(a) * radius) - size / 2, y = (int) (cy + Math.sin(a) * radius * 0.8) - size / 2;
+            int alpha = 220 - i * 30;
+            GlassScreen.smooth(c, 1, x, y, size, size, size / 2, alpha << 24 | 0xE8F4FF, (alpha / 2) << 24 | 0x6EA8FF, false);
+            GlassScreen.smooth(c, 1, x, y, size, size, size / 2, alpha << 24 | 0xFFFFFF, (alpha / 3) << 24 | 0xFFFFFF, true);
+        }
+        c.getMatrices().pop();
+    }
+
     public void hud(DrawContext c, MinecraftClient mc) {
         if (!enabled || mc.player == null || mc.currentScreen != null) return;
         float s = (float) mc.getWindow().getScaleFactor();
+        if (Config.effects && mc.options.attackKey.isPressed()) droplets(c, mc, s);
         GlassScreen.smooth(c, s, 6, 6, 132, 44, 9, 0xB0303A4C, 0xB0171C26, false);
         GlassScreen.smooth(c, s, 6, 6, 132, 44, 9, 0x90FFFFFF, 0x30FFFFFF, true);
         String state = ahStep > 0 ? "Sprawdza /ah" : homeTimer >= 0 ? "Wraca na home" : before >= 0 ? "Sprzedaje"
